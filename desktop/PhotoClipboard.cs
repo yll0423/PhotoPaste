@@ -26,7 +26,7 @@ internal static class PhotoClipboard
     [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
     const uint DIB=8;
     // Scoped to this app; a V1 image or a later copy by another app must never be cleared by guesswork.
-    static readonly uint MARK=RegisterClipboardFormat("cn.local.photopaste.image.2");
+    static readonly uint MARK=RegisterClipboardFormat("io.github.yll0423.photopaste.image.2");
     static readonly byte[] Signature=Encoding.ASCII.GetBytes("PhotoPaste-local-photo-2");
     internal static uint Recorded;
     static void Mark(){

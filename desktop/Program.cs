@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 using System.Reflection;
 [assembly: AssemblyTitle("拍贴 • PhotoPaste")]
 [assembly: AssemblyDescription("拍照到剪贴板、题目框选和热点互传")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.1.0.0")]
 static class Program {
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
@@ -38,7 +38,7 @@ sealed partial class Home:Form {
     internal Home(string[] args,bool mock=false){
         preview=mock;
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        Text="拍贴  ·  PhotoPaste 2.0";
+        Text="拍贴  ·  PhotoPaste 2.1";
         StartPosition=FormStartPosition.CenterScreen;
         FormBorderStyle=FormBorderStyle.FixedSingle; MaximizeBox=false;AutoScaleMode=AutoScaleMode.None;
         BackColor=bg;DoubleBuffered=true;KeyPreview=true;
@@ -53,6 +53,12 @@ sealed partial class Home:Form {
         menu.Items.Add("发送剪贴板到手机",null,(s,e)=>Share(false));
         menu.Items.Add("发送文件到手机…",null,(s,e)=>Share(true));
         toggle.Click+=(s,e)=>Toggle();toggle.Text="暂停接收";menu.Items.Add(toggle);
+        menu.Items.Add("解除配对",null,(s,e)=>{
+            if(MessageBox.Show(this,"解除当前手机的配对？请在手机停止同步后，也点页面底部的「解除配对」。","拍贴",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            try{link.Forget();SetStatus("已解除配对","手机上点「开始同步」，重新核对配对码。",false);}
+            catch(IOException){Banner("无法解除配对，请检查文件是否被占用。",true);}
+            catch(UnauthorizedAccessException){Banner("无法写入配对目录。",true);}
+        });
         menu.Items.Add("使用说明",null,(s,e)=>Help());
         menu.Items.Add(new ToolStripSeparator());menu.Items.Add("退出拍贴",null,(s,e)=>{exitNow=true;Close();});
         tray.Icon=Icon;tray.Text="拍贴 · 正在连接";tray.ContextMenuStrip=menu;tray.Visible=true;
@@ -66,7 +72,6 @@ sealed partial class Home:Form {
             }
             if(notice.Length>0&&DateTime.UtcNow>noticeUntil){notice="";Invalidate();}
         };
-        if(args.Length>=2&&args[0]=="--setup"&&int.TryParse(args[1],out int port)&&port>0&&port<=65535){link.InitialPort=port;link.checkMode=true;}
         bool startHidden=Array.IndexOf(args,"--tray")>=0;
         link.Status=(a,b,c)=>Ui(()=>SetStatus(a,b,c));
         link.Incoming=(kind,data,epoch)=>(char)Invoke(new Func<char>(()=>Receive(kind,data,epoch)));
@@ -75,13 +80,34 @@ sealed partial class Home:Form {
             sending=false;SyncButtons();
             Banner(ok?(kind==Wire.FileType?"文件已存入手机的「下载 / 拍贴」。":kind==Wire.Text?"文字已复制到手机。":"图片已复制到手机，可在支持图片的应用粘贴。"):"发送失败，请检查手机状态。",true);
         });
-        link.CheckTag=(code)=>(bool)Invoke(new Func<bool>(()=>{Reveal();return MessageBox.Show(this,"手机「拍贴」底部的设备码是否为 "+code+"？\n\n仅当两端一致时确认。","配对手机",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes;}));
+        link.CheckTag=code=>(bool)Invoke(new Func<bool>(()=>{
+            Reveal();
+            using(var dialog=new Form{Text="配对手机",StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(425,188),
+                FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false})
+            using(var timeout=new System.Windows.Forms.Timer{Interval=95000}){
+                var yes=new Button{Text="完全一致",DialogResult=DialogResult.Yes,Bounds=new Rectangle(286,135,112,36)};
+                var no=new Button{Text="取消",DialogResult=DialogResult.No,Bounds=new Rectangle(168,135,108,36)};
+                dialog.Controls.AddRange(new Control[]{
+                    new Label{Text="核对手机和电脑上的四组字符",Bounds=new Rectangle(22,18,380,23)},
+                    new Label{Text=code,Font=new Font("Consolas",19,FontStyle.Bold),Bounds=new Rectangle(22,47,395,42)},
+                    new Label{Text="仅当两端完全一致时，才在手机和电脑上确认。",Bounds=new Rectangle(22,97,390,34)},no,yes});
+                dialog.CancelButton=no;dialog.ActiveControl=no;
+                timeout.Tick+=(s,e)=>dialog.DialogResult=DialogResult.Cancel;timeout.Start();
+                return dialog.ShowDialog(this)==DialogResult.Yes;
+            }
+        }));
         Shown+=(s,e)=>{if(startHidden)Hide();timer.Start();link.Start();};
         Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
     }
     void Help(){
-        var path=Receiver.PathHere("使用说明.txt");
-        try{if(File.Exists(path))Process.Start("notepad.exe","\""+path+"\"");}catch{Banner("请在程序目录中打开使用说明。");}
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("guide.txt"))
+        using(var reader=new StreamReader(stream))
+        using(var dialog=new Form{Text="拍贴  ·  使用说明",Size=new Size(610,600),StartPosition=FormStartPosition.CenterParent}){
+            dialog.Controls.Add(new TextBox{ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,
+                Dock=DockStyle.Fill,BackColor=Color.White,Font=new Font("Microsoft YaHei UI",10),
+                Text=reader.ReadToEnd().Replace("\r\n","\n").Replace("\n",Environment.NewLine),SelectionLength=0});
+            dialog.ShowDialog(this);
+        }
     }
     void Reveal(){Show();WindowState=FormWindowState.Normal;Activate();}
     void Ui(Action a){

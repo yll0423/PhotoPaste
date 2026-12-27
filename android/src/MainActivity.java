@@ -1,4 +1,4 @@
-package cn.local.photopaste;
+package io.github.yll0423.photopaste;
 
 import android.app.*;
 import android.os.*;
@@ -72,7 +72,7 @@ public final class MainActivity extends Activity {
         ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.camera);
         brand.addView(icon,new LinearLayout.LayoutParams(dp(36),dp(36)));
         label(brand,"  拍贴",21,INK,0,true).setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
-        TextView tag=label(brand,"手机热点   /   2.0",12,GREEN,0,true);tag.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+        TextView tag=label(brand,"手机热点   /   2.1",12,GREEN,0,true);tag.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         tag.setPadding(dp(12),dp(6),dp(12),dp(6));tag.setBackground(box(0xffdceee4,dp(20)));
         LinearLayout hero=stack(wrap,1,17);hero.setPadding(dp(19),dp(17),dp(19),dp(17));hero.setBackground(box(GREEN,dp(22)));
         status=label(hero,"",12,LIME,0,true);headline=label(hero,"",24,Color.WHITE,10,true);
@@ -114,7 +114,20 @@ public final class MainActivity extends Activity {
         permissions.setOnClickListener(v->openSettings());
         foot=label(wrap,"",12,SUB,14,false);foot.setGravity(Gravity.CENTER);
         setContentView(scroll);
-        flags();if(state==null)setup(getIntent());refresh();
+        foot.setMinHeight(dp(44));
+        foot.setOnClickListener(v->{
+            if(LinkService.active!=null){say("请先停止同步");return;}
+            if(!Transport.prefs(this).contains("pin"))return;
+            new AlertDialog.Builder(this).setTitle("解除与电脑的配对？")
+                .setMessage("请同时右键电脑托盘的拍贴图标，选择「解除配对」。下次连接要重新核对配对码。")
+                .setNegativeButton("取消",null).setPositiveButton("解除配对",(d,i)->{
+                    if(LinkService.active==null){
+                        if(!Transport.prefs(this).edit().clear().commit())say("保存失败，请重试");
+                        shown=-1;refresh();
+                    }
+                }).show();
+        });
+        flags();refresh();
     }
     void flags(){
         cameraToggle.setText(camera?"✓  相机":"相机   关");screenToggle.setText(screens?"✓  截图":"截图   关");
@@ -160,12 +173,22 @@ public final class MainActivity extends Activity {
         }catch(Exception e){say(code==31?"无法读取这张图":"请选择大小明确、不超过 100 MB 的本地文件");}},"ManualSend").start();
     }
     void openSettings(){startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));}
-    void setup(Intent i){
-        if(i!=null&&i.getBooleanExtra("setup_check",false)&&LinkService.active==null){
-            i.removeExtra("setup_check");begin(Transport.SETUP);
-        }
+    static MainActivity visible;
+    private AlertDialog pairingDialog;
+    void confirm(String code,java.util.concurrent.CompletableFuture<Boolean> result){
+        if(isFinishing()||isDestroyed()||result.isDone()){result.complete(false);return;}
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("核对电脑上的配对码")
+            .setMessage(code+"\n\n只有两端的四组字符完全一致，才在两端确认。请勿接受陌生设备。")
+            .setNegativeButton("取消",(d,i)->result.complete(false))
+            .setPositiveButton("完全一致",(d,i)->result.complete(true))
+            .setOnDismissListener(d->result.complete(false)).create();
+        pairingDialog=dialog;
+        dialog.show();
+        result.whenComplete((v,e)->h.post(()->{
+            if(dialog.isShowing())dialog.dismiss();
+            if(pairingDialog==dialog)pairingDialog=null;
+        }));
     }
-    @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);setup(i);}
     void begin(int mode){
         primary.setEnabled(false);secondary.setEnabled(false);
         if(mode==Transport.LIVE)getSharedPreferences("options",0).edit().putBoolean("camera",camera).putInt("mins",minutes).apply();
@@ -217,12 +240,12 @@ public final class MainActivity extends Activity {
         secondary.setVisibility(s==0?View.VISIBLE:View.GONE);
         style(primary,s==0?Color.WHITE:0xffa7382a,s==0?GREEN:0xfffce7e2);
         String ap=Transport.hotspotIP();
-        foot.setText("设备码  "+Transport.tag(this)+(ap.isEmpty()?"":"     ·     "+ap));
+        foot.setText(Transport.tag(this)+(s==0&&Transport.prefs(this).contains("pin")?"   ·   解除配对":ap.isEmpty()?"":"     ·     "+ap));
     }
-    @Override protected void onResume(){super.onResume();h.post(tick);}
-    @Override protected void onPause(){h.removeCallbacks(tick);super.onPause();}
+    @Override protected void onResume(){super.onResume();visible=this;h.post(tick);}
+    @Override protected void onPause(){if(visible==this)visible=null;if(pairingDialog!=null)pairingDialog.dismiss();h.removeCallbacks(tick);super.onPause();}
     @Override protected void onStart(){
-        super.onStart();IntentFilter f=new IntentFilter("cn.local.photopaste.SHOW");
+        super.onStart();IntentFilter f=new IntentFilter("io.github.yll0423.photopaste.SHOW");
         if(Build.VERSION.SDK_INT>=33)registerReceiver(listen,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(listen,f);
     }
     @Override protected void onStop(){unregisterReceiver(listen);super.onStop();}

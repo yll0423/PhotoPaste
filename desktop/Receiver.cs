@@ -14,9 +14,12 @@ using System.Threading;
 
 internal sealed class Receiver
 {
-    internal const int Port=47561, Live=1, Test=2, Setup=3;
+    internal const int Port=47561, Live=1, Test=2, Enroll=4;
     internal const string DeviceFile="paired.bin";
-    internal static string PathHere(string name)=>Path.Combine(AppDomain.CurrentDomain.BaseDirectory,name);
+    internal static readonly string DefaultRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PhotoPaste","Data");
+    internal static string PathHere(string name)=>Path.Combine(DefaultRoot,name);
+    readonly string root;
+    string State(string name)=>Path.Combine(root,name);
     public string DeviceTag=>Tag(paired);
     public static string Tag(byte[] id)=>id==null?"未配对":BitConverter.ToString(id,0,2).Replace("-","")+" "+BitConverter.ToString(id,2,2).Replace("-","");
     public volatile bool Paused,Closing;
@@ -45,8 +48,6 @@ internal sealed class Receiver
     }
     public Action<string,string,bool> Status;
     public Func<string,bool> CheckTag;
-    public int InitialPort;
-    public bool checkMode;
     volatile bool online;
     long collectedAt;
     // On idle heartbeats, drop the large decoded staging buffers, not the OS-owned clipboard.
@@ -66,12 +67,14 @@ internal sealed class Receiver
     public void Note(string line){
         try{lock(stateLock){
             if(line==last&&!line.StartsWith("PHOTO_OK"))return;last=line;
-            File.WriteAllText(PathHere("status.txt"),DateTime.Now.ToString("s")+" "+line+Environment.NewLine);
+            File.WriteAllText(State("status.txt"),DateTime.Now.ToString("s")+" "+line+Environment.NewLine);
         }}catch{}
     }
-    public Receiver(){
-        if(File.Exists(PathHere(DeviceFile))){
-            paired=File.ReadAllBytes(PathHere(DeviceFile));
+    public Receiver(string directory=null){
+        root=directory??DefaultRoot;
+        Directory.CreateDirectory(root);
+        if(File.Exists(State(DeviceFile))){
+            paired=File.ReadAllBytes(State(DeviceFile));
             if(paired.Length!=32)throw new InvalidDataException("Invalid pairing");
         }
     }
@@ -104,8 +107,33 @@ internal sealed class Receiver
     public void Quit(){
         Closing=true;Interrupt(true);
     }
-    void LoadCertificate(){
-        var pfx=ProtectedData.Unprotect(File.ReadAllBytes(PathHere("receiver.bin")),null,DataProtectionScope.CurrentUser);
+    static void SaveNew(string path,byte[] bytes){
+        string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                output.Write(bytes,0,bytes.Length);output.Flush(true);
+            }
+            File.Move(temp,path);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
+    internal void LoadCertificate(){
+        string path=State("receiver.bin");
+        if(cert!=null)return;
+        if(!File.Exists(path)){
+            if(paired!=null)throw new InvalidDataException("Missing PC identity");
+            using(var rsa=new RSACng(3072)){
+                var request=new CertificateRequest("CN=PhotoPaste.local",rsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+                request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));
+                request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature|X509KeyUsageFlags.KeyEncipherment,true));
+                request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection{new Oid("1.3.6.1.5.5.7.3.1")},false));
+                using(var identity=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddYears(10))){
+                    var key=identity.Export(X509ContentType.Pfx,"");
+                    try{SaveNew(path,ProtectedData.Protect(key,null,DataProtectionScope.CurrentUser));}
+                    finally{Array.Clear(key,0,key.Length);}
+                }
+            }
+        }
+        var pfx=ProtectedData.Unprotect(File.ReadAllBytes(path),null,DataProtectionScope.CurrentUser);
         try{cert=new X509Certificate2(pfx,"",X509KeyStorageFlags.UserKeySet);}
         finally{Array.Clear(pfx,0,pfx.Length);}
         if(!cert.HasPrivateKey)throw new CryptographicException();
@@ -117,10 +145,37 @@ internal sealed class Receiver
     }
     static int ReadNum(Stream s){byte[] b=ReadExact(s,4);return IPAddress.NetworkToHostOrder(BitConverter.ToInt32(b,0));}
     static void Send(Stream s,char code){s.WriteByte((byte)code);s.Flush();}
-    void Pair(byte[] hash){
-        File.WriteAllBytes(PathHere(DeviceFile),hash);paired=hash;
+    internal void Forget(){
+        Interrupt(true);
+        lock(stateLock){
+            File.Delete(State(DeviceFile));paired=null;
+        }
+        Interrupt(false);
     }
-    void Connect(IPAddress ip,IPAddress origin,int port,bool first){
+    void ConfirmPair(SslStream ssl,byte[] verifier){
+        if(paired!=null||Paused||Closing){Send(ssl,'N');return;}
+        Send(ssl,'P');
+        using(var sha=SHA256.Create()){
+            var digest=sha.ComputeHash(sha.ComputeHash(cert.RawData).Concat(verifier).ToArray());
+            var hex=BitConverter.ToString(digest,0,8).Replace("-","");
+            var code=String.Join(" ",Enumerable.Range(0,4).Select(i=>hex.Substring(i*4,4)));
+            var elapsed=System.Diagnostics.Stopwatch.StartNew();
+            bool approved=CheckTag(code);
+            if(elapsed.Elapsed.TotalSeconds>110||Paused||Closing)return;
+            ssl.ReadTimeout=Math.Max(1000,110000-(int)elapsed.ElapsedMilliseconds);
+            if(ssl.ReadByte()!='Y'||!approved){Send(ssl,'N');return;}
+            Send(ssl,'Y');
+            if(!sha.ComputeHash(ReadExact(ssl,32)).SequenceEqual(verifier)){
+                Send(ssl,'N');return;
+            }
+            lock(stateLock){
+                if(Paused||Closing||paired!=null)return;
+                SaveNew(State(DeviceFile),verifier);paired=verifier;
+            }
+            Send(ssl,'K');Note("PAIRED");trigger.Set();
+        }
+    }
+    internal void Connect(IPAddress ip,IPAddress origin,int port){
         using(var tcp=new TcpClient(AddressFamily.InterNetwork)){
             current=tcp;
             if(Paused||Closing)return;
@@ -131,27 +186,18 @@ internal sealed class Receiver
             tcp.ReceiveTimeout=30000;tcp.SendTimeout=20000;
             using(var ssl=new SslStream(tcp.GetStream(),false)){
                 ssl.AuthenticateAsServer(cert,false,SslProtocols.Tls12,false);
-                if(!ssl.IsEncrypted||!ssl.IsAuthenticated||ReadNum(ssl)!=0x50503034)throw new InvalidDataException("unexpected peer");
+                if(!ssl.IsEncrypted||!ssl.IsAuthenticated||ReadNum(ssl)!=0x50503035)throw new InvalidDataException("unexpected peer");
                 int mode=ssl.ReadByte();
-                if(mode<1||mode>3)throw new InvalidDataException("mode");
+                if(mode==Enroll){ConfirmPair(ssl,ReadExact(ssl,32));return;}
+                if(mode!=Live&&mode!=Test)throw new InvalidDataException("mode");
                 byte[] hash;
                 using(var sha=SHA256.Create())hash=sha.ComputeHash(ReadExact(ssl,32));
-                if(first){
-                    if(!ip.Equals(IPAddress.Loopback)||mode!=Setup)throw new InvalidDataException("bootstrap");
-                    Pair(hash);Send(ssl,'U');InitialPort=0;
-                    Note("USB_PAIRED");return;
-                }
-                if(paired==null){
-                    if(CheckTag(Tag(hash))){Pair(hash);trigger.Set();}
-                    else Paused=true;
+                var expected=paired;
+                if(expected==null||!expected.SequenceEqual(hash)){
+                    Send(ssl,'N');Note("PAIR_MISMATCH");
+                    Status("设备码不匹配","换设备请在两端解除配对后再试。",false);
                     return;
                 }
-                if(!paired.SequenceEqual(hash)){
-                    Note("PAIR_MISMATCH");
-                    Status("设备码不匹配","请确认连接的是已配对手机的热点。",false);
-                    Paused=true;return;
-                }
-                if(mode==Setup&&!checkMode){Send(ssl,'N');return;}
                 if(Paused||Closing)return;
                 Send(ssl,'Y');
                 online=true;Ready=mode==Live;
@@ -166,7 +212,7 @@ internal sealed class Receiver
                     if(Closing||Paused)return;
                     if(mode!=Live){
                         Note(ack=='K'?"TEST_PASS WLAN PNG DIB 1040x640":"TEST_VERIFY_FAILED");
-                        Send(ssl,ack);checkMode=false;collectedAt=DateTime.UtcNow.Ticks;return;
+                        Send(ssl,ack);collectedAt=DateTime.UtcNow.Ticks;return;
                     }
                     if(kind!=0){
                         collectedAt=DateTime.UtcNow.Ticks;
@@ -190,21 +236,14 @@ internal sealed class Receiver
     void Run(){
         try{LoadCertificate();}catch(Exception ex){
             Note("CERT_ERROR "+ex.GetType().Name);
-            Status("配对文件不可用","请在原 Windows 用户下运行，保留 receiver.bin。",false);return;
+            Status("配对文件不可用","请检查本机账户与配对文件，查看使用说明。",false);return;
         }
-        int retry=0;bool report=true;var start=DateTime.UtcNow;
+        int retry=0;bool report=true;
         try{
             while(!Closing){
                 ReclaimIdle();
                 if(Paused){trigger.WaitOne(2000);report=true;continue;}
-                bool first=InitialPort>0;
-                if(first&&(DateTime.UtcNow-start).TotalSeconds>120){InitialPort=0;first=false;Note("USB_SETUP_TIMEOUT");}
                 try{
-                    if(first){
-                        Status("正在配对","初始化完成后只使用热点。",false);
-                        Connect(IPAddress.Loopback,IPAddress.Loopback,InitialPort,true);
-                        report=true;continue;
-                    }
                     var hp=Hotspot();
                     if(hp==null){
                         Status("等待手机热点","在电脑的 Wi-Fi 列表中连接手机热点。",false);
@@ -214,7 +253,7 @@ internal sealed class Receiver
                         Status("等待手机开启","手机打开「拍贴」，点「开始同步」。",false);
                         report=false;
                     }
-                    Connect(hp.Item2,hp.Item1,Port,false);
+                    Connect(hp.Item2,hp.Item1,Port);
                     retry=0;
                 }
                 catch(Exception exc){
@@ -223,13 +262,13 @@ internal sealed class Receiver
                             Status("等待手机重连","重新开启手机同步即可，断开期间不会补传。",false);
                             retry=0;Note("DISCONNECTED");
                         }
-                        if(first||(online==false&&!(exc is SocketException)&&!(exc is TimeoutException)&&!(exc is EndOfStreamException))){
-                            Note("LINK_ERROR "+(first?"USB ":"WLAN ")+exc.GetType().Name+" "+exc.InnerException?.GetType().Name+" "+exc.HResult);
+                        if((online==false&&!(exc is SocketException)&&!(exc is TimeoutException)&&!(exc is EndOfStreamException))){
+                            Note("LINK_ERROR WLAN "+exc.GetType().Name+" "+exc.InnerException?.GetType().Name+" "+exc.HResult);
                         }
                     }
                 }finally{ResetQueue();current=null;online=false;}
                 if(Closing)break;
-                if(trigger.WaitOne(first?650:(retry<12?1450:3100))){retry=0;report=true;}
+                if(trigger.WaitOne(retry<12?1450:3100)){retry=0;report=true;}
                 else if(retry<1000)retry++;
             }
         }finally{cert.Dispose();}

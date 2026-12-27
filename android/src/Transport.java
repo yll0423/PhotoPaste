@@ -1,4 +1,4 @@
-package cn.local.photopaste;
+package io.github.yll0423.photopaste;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -13,15 +13,13 @@ import javax.net.ssl.*;
 
 final class Transport {
     static final int PORT = 47561;
-    static final int MAGIC = 0x50503034;
-    static final int LIVE = 1, TEST = 2, SETUP = 3;
+    static final int LIVE = 1, TEST = 2;
     volatile ServerSocket listener;
     volatile Socket peer;
     volatile boolean closed;
     final int mode;
     final Context context;
-    final byte[] identity;
-    final SSLSocketFactory tls;
+    Pairing known;
     final Events events;
     interface Events {
         void waiting(String info);
@@ -29,45 +27,23 @@ final class Transport {
         Packet next() throws Exception;
         void received(int type, String message);
         void delivery(int status);
-        void paired();
+        boolean approve(String code) throws InterruptedException;
         void failed(String reason);
         void gone();
     }
-    static byte[] identity(Context ctx) {
-        SharedPreferences prefs=ctx.getSharedPreferences("local",Context.MODE_PRIVATE);
-        String key=prefs.getString("key",null);
-        if(key!=null) return Base64.decode(key,Base64.NO_WRAP);
-        byte[] b=new byte[32]; new SecureRandom().nextBytes(b);
-        if(!prefs.edit().putString("key",Base64.encodeToString(b,Base64.NO_WRAP)).commit())
-            throw new IllegalStateException();
-        return b;
+    static SharedPreferences prefs(Context c){return c.getSharedPreferences("pair",Context.MODE_PRIVATE);}
+    static String tag(Context c){
+        String key=prefs(c).getString("secret",null);
+        if(key==null)return "尚未配对";
+        byte[] b=Pairing.digest(Base64.decode(key,Base64.NO_WRAP));
+        return String.format(Locale.ROOT,"设备码  %02X%02X %02X%02X",b[0]&255,b[1]&255,b[2]&255,b[3]&255);
     }
-    static String tag(Context ctx) {
-        try {
-            byte[] b=MessageDigest.getInstance("SHA-256").digest(identity(ctx));
-            return String.format(Locale.ROOT,"%02X%02X %02X%02X",b[0]&255,b[1]&255,b[2]&255,b[3]&255);
-        } catch(Exception e){return "—";}
-    }
-    Transport(Context ctx,int mode,Events e) throws Exception {
+    Transport(Context ctx,int mode,Events e) {
         this.context=ctx;this.mode=mode;this.events=e;
-        identity=identity(ctx);
-        final X509Certificate allowed;
-        try(InputStream stream=ctx.getResources().openRawResource(R.raw.receiver)){
-            allowed=(X509Certificate)CertificateFactory.getInstance("X.509").generateCertificate(stream);
-        }
-        SSLContext ssl=SSLContext.getInstance("TLS");
-        // Only the exact desktop certificate embedded at build time is accepted.
-        ssl.init(null,new TrustManager[]{new X509TrustManager(){
-            public void checkServerTrusted(X509Certificate[] chain,String type) throws CertificateException {
-                if(chain==null||chain.length<1|| !allowed.equals(chain[0])) throw new CertificateException("Unpaired receiver");
-                chain[0].checkValidity();
-            }
-            public void checkClientTrusted(X509Certificate[] chain,String type) throws CertificateException{
-                throw new CertificateException();
-            }
-            public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[]{allowed};}
-        }},new SecureRandom());
-        tls=ssl.getSocketFactory();
+        SharedPreferences p=prefs(ctx);
+        if(p.contains("pin")||p.contains("secret"))
+            known=new Pairing(Base64.decode(p.getString("pin",""),Base64.NO_WRAP),
+                Base64.decode(p.getString("secret",""),Base64.NO_WRAP));
     }
     static String hotspotIP() {
         try {
@@ -82,7 +58,7 @@ final class Transport {
     }
     boolean local(Socket sock){
         InetAddress remote=sock.getInetAddress(),dest=sock.getLocalAddress();
-        if(remote.isLoopbackAddress() && dest.isLoopbackAddress())return mode==SETUP;
+        if(remote.isLoopbackAddress() && dest.isLoopbackAddress())return false;
         if(!(remote instanceof Inet4Address)||!remote.isSiteLocalAddress()||!dest.isSiteLocalAddress())return false;
         String ap=hotspotIP();
         if(!ap.isEmpty()&&!dest.getHostAddress().equals(ap))return false;
@@ -102,19 +78,24 @@ final class Transport {
                     if(closed||!local(sock))continue;
                     sock.setTcpNoDelay(true);sock.setSoTimeout(6500);
                     // The PC connects outwards, then acts as TLS server. No Windows inbound port.
-                    try(SSLSocket s=(SSLSocket)tls.createSocket(sock,"PhotoPaste.local",PORT,true)){
-                        s.setUseClientMode(true);
-                        s.setEnabledProtocols(new String[]{"TLSv1.2"});
-                        s.startHandshake();
+                    try(SSLSocket s=Pairing.open(sock,known)){
+                        if(known==null){
+                            Pairing enrolled=Pairing.enroll(s,events::approve);
+                            if(closed)return;
+                            if(enrolled==null){
+                                events.failed("配对未完成。请检查电脑是否已配对其他手机，再重试。");return;
+                            }
+                            if(!prefs(context).edit().putString("pin",Base64.encodeToString(enrolled.pin,Base64.NO_WRAP))
+                                    .putString("secret",Base64.encodeToString(enrolled.secret,Base64.NO_WRAP)).commit()){
+                                events.failed("配对保存失败。请在两端解除配对后重试。");return;
+                            }
+                            known=enrolled;
+                            events.waiting("配对成功，正在重连");continue;
+                        }
                         s.setSoTimeout(30000);
+                        if(!known.login(s,mode)){events.failed("配对不一致。请核实电脑，在两端解除配对后重试。");return;}
                         DataInputStream in=new DataInputStream(s.getInputStream());
                         DataOutputStream out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
-                        out.writeInt(MAGIC);out.writeByte(mode);out.write(identity);out.flush();
-                        int answer=in.read();
-                        if(answer=='U'&&mode==SETUP&&sock.getInetAddress().isLoopbackAddress()){
-                            events.paired();continue;
-                        }
-                        if(answer!='Y') {events.waiting("请在电脑端核对配对码");continue;}
                         events.online();
                         try {
                             while(!closed){
@@ -130,7 +111,7 @@ final class Transport {
                                 }
                             }
                         } finally {events.gone();}
-                    } catch(SSLException bad){if(!closed)events.waiting("请确认电脑运行的是本机配套版本");}
+                    } catch(SSLException bad){if(!closed)events.waiting("连接校验失败，请核对电脑、时间和配对状态");}
                     catch(InterruptedException ie){return;}
                     catch(Exception ex){if(!closed)android.util.Log.w("PhotoPaste","Network "+ex.getClass().getSimpleName());if(!closed)events.waiting("连接中断，等待电脑重连");}
                 } catch(SocketTimeoutException timeout){}

@@ -19,6 +19,8 @@
 *.aab
 *.idsig
 *.exe
+*.msi
+*.wixpdb
 *.dll
 *.pdb
 *.class

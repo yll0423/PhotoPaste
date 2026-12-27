@@ -73,8 +73,8 @@ sealed partial class Home {
     protected override void OnPaint(PaintEventArgs e){
         var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
         g.DrawIcon(Icon,Rect(24,17,36,36));Label(g,"拍贴",70,14,64,39,22,ink,true);
-        Label(g,"2.0",126,21,46,27,13,secondary,true);
-        Label(g,"设备码   "+link.DeviceTag,197,19,197,33,12,secondary,false,true);
+        Label(g,"2.1",126,21,46,27,13,secondary,true);
+        Label(g,preview?"界面预览":"设备码   "+link.DeviceTag,197,19,197,33,12,secondary,false,true);
         Fill(g,Rect(24,70,472,127),19,ink);
         var tone=connected?bright:ColorOf("#DFEADC");
         using(var brush=new SolidBrush(tone))g.FillEllipse(brush,Rect(45,91,9,9));

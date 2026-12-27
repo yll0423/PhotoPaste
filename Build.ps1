@@ -15,7 +15,7 @@ try {
     & ./BuildWindows.ps1
     & ./BuildAndroid.ps1
     if ($Test) { & ./tests/RunTests.ps1 }
-    Write-Host 'Built app/PhotoPaste.exe and app/PhotoPaste.apk. Keep app/receiver.bin on this PC.'
+    Write-Host 'Built app/PhotoPaste.exe and app/PhotoPaste.apk.'
 } finally {
     Pop-Location
 }

@@ -1,4 +1,4 @@
-package cn.local.photopaste;
+package io.github.yll0423.photopaste;
 
 import android.app.*;
 import android.os.*;
@@ -20,7 +20,7 @@ public final class LinkService extends Service {
         return Build.VERSION.SDK_INT>=33?Manifest.permission.READ_MEDIA_IMAGES:Manifest.permission.READ_EXTERNAL_STORAGE;
     }
     static boolean allowed(Context c){return c.checkSelfPermission(readPermission())==PackageManager.PERMISSION_GRANTED;}
-    static void ui(Context c){c.sendBroadcast(new Intent("cn.local.photopaste.SHOW").setPackage(c.getPackageName()));}
+    static void ui(Context c){c.sendBroadcast(new Intent("io.github.yll0423.photopaste.SHOW").setPackage(c.getPackageName()));}
     final Handler main=new Handler(Looper.getMainLooper());
     volatile Transport link;
     volatile NewPhotos watcher;
@@ -104,9 +104,15 @@ public final class LinkService extends Service {
         try {
             Transport t=new Transport(this,runMode,new Transport.Events(){
                 public void waiting(String reason){if(!ended)update(1,"等待电脑",reason+"。");}
-                public void paired(){
-                    Log.i("PhotoPaste","USB pairing complete");
-                    update(1,"已配对，正在测试热点","正在用测试图验证，不会读取相册。");
+                public boolean approve(String code) throws InterruptedException {
+                    java.util.concurrent.CompletableFuture<Boolean> result=new java.util.concurrent.CompletableFuture<>();
+                    main.post(()->{
+                        if(ended||active!=LinkService.this||MainActivity.visible==null)result.complete(false);
+                        else MainActivity.visible.confirm(code,result);
+                    });
+                    try{return result.get(95,java.util.concurrent.TimeUnit.SECONDS)&&!ended;}
+                    catch(java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException e){return false;}
+                    finally{result.complete(false);}
                 }
                 public void online(){
                     if(runMode==Transport.LIVE){

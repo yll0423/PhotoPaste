@@ -1,4 +1,4 @@
-package cn.local.photopaste;
+package io.github.yll0423.photopaste;
 
 import android.app.Activity;
 import android.content.*;

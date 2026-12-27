@@ -163,7 +163,6 @@ sealed partial class Home {
     }
     internal void Wireless(){
         bool delivered=false;
-        link.checkMode=true;
         link.Incoming=(k,data,epoch)=>(char)Invoke(new Func<char>(()=>{
             if(k!=Wire.Test)throw new InvalidDataException("not a setup card");
             char ack=Receive(k,data,epoch);delivered=ack=='K';return ack;

@@ -4,7 +4,7 @@ Set-Location -LiteralPath $PSScriptRoot
 Initialize-OutputDirectories
 $jdk=Get-PhotoPasteJavaBin
 $sdk=Get-PhotoPasteAndroidSdk
-if (!(Test-Path -LiteralPath 'android/res/raw/receiver.cer')) { throw 'Run Build.ps1 first to create your local identity.' }
+if (Test-Path -LiteralPath 'android/res/raw') { throw 'Unexpected raw resources. Use a clean checkout.' }
 $bt="$sdk\build-tools\35.0.0"
 $ref="$sdk\platforms\android-35\android.jar"
 $env:TEMP="$PSScriptRoot\build"

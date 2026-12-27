@@ -1,4 +1,4 @@
-package cn.local.photopaste;
+package io.github.yll0423.photopaste;
 
 import android.content.*;
 import android.database.Cursor;
@@ -16,7 +16,7 @@ public final class MemoryImage extends ContentProvider {
     public boolean onCreate(){return true;}
     static synchronized Uri stage(byte[] png){
         image=png;
-        id=Uri.parse("content://cn.local.photopaste.paste/"+UUID.randomUUID()+"/image.png");
+        id=Uri.parse("content://io.github.yll0423.photopaste.paste/"+UUID.randomUUID()+"/image.png");
         final Uri item=id;
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->expire(item),15L*60L*1000L);
         return id;

@@ -9,7 +9,6 @@ $csc=Get-PhotoPasteCompiler
 $refs=@(Get-PhotoPasteReferences)
 $exe="$PSScriptRoot\app\$Target.exe"
 $sources=@(Get-ChildItem -LiteralPath desktop -Filter *.cs | ForEach-Object FullName)
-& dotnet $csc /nologo /noconfig /utf8output /nostdlib+ /target:winexe /platform:x64 /langversion:latest /optimize+ /deterministic /win32icon:desktop/camera.ico /win32manifest:desktop/app.manifest "/out:$exe" @refs @sources
+& dotnet $csc /nologo /noconfig /utf8output /nostdlib+ /target:winexe "/resource:docs/使用说明.txt,guide.txt" /platform:x64 /langversion:latest /optimize+ /deterministic /win32icon:desktop/camera.ico /win32manifest:desktop/app.manifest "/out:$exe" @refs @sources
 if($LASTEXITCODE -ne 0){throw "Desktop compiler failed"}
-Copy-Item -LiteralPath 'docs/使用说明.txt' -Destination 'app/使用说明.txt' -Force
 Get-Item $exe | Select-Object Name,Length

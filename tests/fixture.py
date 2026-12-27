@@ -14,8 +14,8 @@ def dev(*args):
     return sp.check_output([adb,'-s',target,*args],encoding='utf8',errors='replace',timeout=10).strip()
 def sh(cmd):return dev('shell',cmd)
 assert dev('get-state')=='device'
-assert 'isForeground=true' in sh('dumpsys activity services cn.local.photopaste')
-assert 'CONNECTED LIVE' in (root/'app/status.txt').read_text() or 'PHOTO_OK' in (root/'app/status.txt').read_text()
+assert 'isForeground=true' in sh('dumpsys activity services io.github.yll0423.photopaste')
+assert 'CONNECTED LIVE' in (Path(os.environ['LOCALAPPDATA'])/'PhotoPaste/Data/status.txt').read_text() or 'PHOTO_OK' in (Path(os.environ['LOCALAPPDATA'])/'PhotoPaste/Data/status.txt').read_text()
 name='PPTEST_'+uuid.uuid4().hex+'.jpg'
 local=root/'build'/name
 path='/sdcard/DCIM/Camera/'+name
@@ -41,9 +41,9 @@ try:
     time.sleep(.45)
     print('test row only:',find(),flush=True)
     for n in range(16):
-        s=(root/'app/status.txt').read_text().strip()
+        s=(Path(os.environ['LOCALAPPDATA'])/'PhotoPaste/Data/status.txt').read_text().strip()
         if n%4==0:print(s,flush=True)
-        if 'PHOTO_OK WLAN 1' in s and (root/'app/status.txt').stat().st_mtime>local.stat().st_mtime:
+        if 'PHOTO_OK WLAN 1' in s and (Path(os.environ['LOCALAPPDATA'])/'PhotoPaste/Data/status.txt').stat().st_mtime>local.stat().st_mtime:
             print('confirmed',s,flush=True);break
         time.sleep(.35)
     else: raise RuntimeError('PhotoPaste did not confirm the camera fixture')
